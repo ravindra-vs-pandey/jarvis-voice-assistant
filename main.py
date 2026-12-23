@@ -1,120 +1,181 @@
-import speech_recognition as sr #to recognize speech
-import webbrowser# to open websites
-import pyttsx3# to convert text to speech recognized by speech_recognition
-import musicLibrary# to manage music links
-import requests#to fetch news from NewsAPI
-import os# to access environment variables
-from dotenv import load_dotenv# to load environment variables
-import google.generativeai as genai# to interact with Google Gemini AI
+"""Voice-controlled desktop assistant with speech, web, music, news, and Gemini features."""
 
-# Load environment variables
+import os
+import webbrowser
+
+import pyttsx3
+import requests
+import speech_recognition as sr
+from dotenv import load_dotenv
+import google.generativeai as genai
+
+import musicLibrary
+
 load_dotenv()
-news_api_key = os.getenv("NEWS_API_KEY")# NewsAPI key
-gen_api_key = os.getenv("GOOGLE_API_KEY")# Google Gemini API key
+NEWS_API_KEY = os.getenv("NEWS_API_KEY")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+NEWS_URL = "https://newsapi.org/v2/top-headlines"
 
-# Configure Gemini
-genai.configure(api_key=gen_api_key)
+if GOOGLE_API_KEY:
+    genai.configure(api_key=GOOGLE_API_KEY)
 
-# Initialize engine
+recognizer = sr.Recognizer()
 engine = pyttsx3.init()
-r = sr.Recognizer()
-check = True
 
-# Function to speak text
-def speak(text):
-    engine.say(text)
+
+def speak(message: str) -> None:
+    """Print and speak a short assistant response."""
+    print(f"Jarvis: {message}")
+    engine.say(message)
     engine.runAndWait()
 
-# Function to ask Gemini AI for a summary
-def ask_gen_ai(prompt):
+
+def open_website(target: str) -> None:
+    """Open a common site alias or a user-supplied web address."""
+    aliases = {
+        "github": "https://github.com",
+        "google": "https://www.google.com",
+        "youtube": "https://www.youtube.com",
+        "stack overflow": "https://stackoverflow.com",
+        "stackoverflow": "https://stackoverflow.com",
+    }
+    address = aliases.get(target.lower())
+    if address is None:
+        address = target if target.startswith(("https://", "http://")) else f"https://{target}"
+    webbrowser.open(address)
+    speak(f"Opening {target}")
+
+
+def read_news() -> None:
+    """Fetch and read up to five US top headlines."""
+    if not NEWS_API_KEY:
+        speak("News is unavailable. Add NEWS_API_KEY to your .env file.")
+        return
+
     try:
-        model = genai.GenerativeModel('gemini-2.0-flash')
-        response = model.generate_content(f"give me short summary of 30 words on topic:{prompt}")
-        print("Jarvis(AI) says:", response.text.strip())
-        return response.text.strip()
-    except Exception as e:
-        print("Error with Gemini:", e)
-        return "Sorry, I couldn't get a response from AI."
+        response = requests.get(
+            NEWS_URL,
+            params={"country": "us", "apiKey": NEWS_API_KEY},
+            timeout=10,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        articles = payload.get("articles", [])[:5]
+        if not articles:
+            speak("I couldn't find any headlines right now.")
+            return
+        for article in articles:
+            title = article.get("title")
+            if title:
+                speak(title)
+    except requests.RequestException as error:
+        print(f"News request failed: {error}")
+        speak("I couldn't reach the news service. Check your connection and API key.")
+    except ValueError:
+        speak("The news service returned an unreadable response.")
 
-# Function to handle commands
-def command(c):
-    c_lower = c.lower()
-    
-    if c.lower().startswith("open "):
-        parts = c_lower.split(" ")
-        speak(f"Opening {parts[1]}")
-        if len(parts) > 1:
-            link = f"https://www.{parts[1]}.com"
-            webbrowser.open(link)
+
+def ask_gemini(prompt: str) -> str:
+    """Return a concise Gemini response, or a useful setup error."""
+    if not GOOGLE_API_KEY:
+        return "AI answers are unavailable. Add GOOGLE_API_KEY to your .env file."
+
+    try:
+        model = genai.GenerativeModel("gemini-2.0-flash")
+        response = model.generate_content(
+            f"Answer the user's question clearly and briefly: {prompt}"
+        )
+        answer = getattr(response, "text", None)
+        return answer.strip() if answer else "I couldn't create a text response."
+    except Exception as error:
+        print(f"Gemini request failed: {error}")
+        return "I couldn't reach Gemini. Check your connection and API key."
+
+
+def handle_command(command_text: str) -> bool:
+    """Run one command. Return False when the caller should stop."""
+    command_text = command_text.strip()
+    lowered = command_text.lower()
+    if not lowered:
+        speak("I didn't hear a command.")
+        return True
+
+    if lowered in {"deactivate", "quit", "exit", "stop"}:
+        speak("Deactivating. Goodbye.")
+        return False
+
+    if lowered.startswith("open "):
+        target = command_text[5:].strip()
+        if target:
+            open_website(target)
         else:
-            speak("Please specify the website name.")
+            speak("Tell me which website to open.")
+        return True
 
-    elif "open stack overflow" in c_lower:
-        speak("Opening Stack Overflow")
-        webbrowser.open("https://stackoverflow.com")
-
-    elif "open github" in c_lower:
-        speak("Opening GitHub")
-        webbrowser.open("https://github.com")
-
-    elif c_lower.startswith("play"):
-        speak("Playing song")
-        parts = c_lower.split(" ")
-        if len(parts) > 1:
-            song = parts[1]
-            print("Playing song: " + song)
-            link = musicLibrary.music.get(song)
-            if link:
-                webbrowser.open(link)
-            else:
-                speak("Sorry, I couldn't find that song.")
+    if lowered.startswith("play "):
+        song = lowered[5:].strip()
+        url = musicLibrary.music.get(song)
+        if url:
+            webbrowser.open(url)
+            speak(f"Playing {song}")
         else:
-            speak("Please specify the song name.")
+            speak(f"I don't have a saved music link for {song}.")
+            print("Available songs:", ", ".join(sorted(musicLibrary.music)))
+        return True
 
-    elif "read me news" in c_lower:
-        speak("Fetching the latest news for you")
-        url = f"https://newsapi.org/v2/top-headlines?country=us&apiKey={news_api_key}"
-        try:
-            response = requests.get(url)# Fetch news from NewsAPI
-            data = response.json()# convert response to JSON
-            if data["status"] == "ok":
-                for i, article in enumerate(data["articles"][:5]):# Get top 5 articles & [:5] to limit to 5 articles works like(i<=5)
-                    print(article["title"])
-                    speak(article["title"])
-            else:
-                speak("News fetch error: " + data.get("message", "Unknown error"))
-        except:
-            speak("Failed to fetch news. Check your connection or API key.")
+    if lowered in {"news", "read the news", "read me news", "latest news"}:
+        read_news()
+        return True
 
-    else:
-        speak("Let me think about it")
-        ai_reply = ask_gen_ai(c)
-        speak(ai_reply)
+    speak(ask_gemini(command_text))
+    return True
+
+
+def listen_for_command() -> str | None:
+    """Listen for a short phrase and return recognized text, if any."""
+    try:
+        with sr.Microphone() as source:
+            recognizer.adjust_for_ambient_noise(source, duration=0.4)
+            print("Listening for 'Jarvis'...")
+            audio = recognizer.listen(source, timeout=5, phrase_time_limit=8)
+        return recognizer.recognize_google(audio).strip()
+    except sr.WaitTimeoutError:
+        return None
+    except sr.UnknownValueError:
+        print("Speech wasn't clear enough to recognize.")
+        return None
+    except sr.RequestError as error:
+        print(f"Speech recognition service failed: {error}")
+        speak("Speech recognition is unavailable. Check your internet connection.")
+        return None
+    except (OSError, AttributeError) as error:
+        print(f"Microphone/audio error: {error}")
+        speak("I couldn't access the microphone. Check your audio setup.")
+        return None
+
+
+def main() -> None:
+    """Wait for the wake word, then process one spoken command at a time."""
+    speak("Jarvis is ready. Say Jarvis, followed by a command.")
+    keep_running = True
+    while keep_running:
+        heard = listen_for_command()
+        if not heard:
+            continue
+
+        lowered = heard.lower()
+        if lowered in {"deactivate", "quit", "exit", "stop"}:
+            keep_running = handle_command(heard)
+            continue
+        if lowered == "jarvis":
+            speak("I'm listening.")
+            command_text = listen_for_command()
+            if command_text:
+                keep_running = handle_command(command_text)
+            continue
+        if lowered.startswith("jarvis "):
+            keep_running = handle_command(heard[7:])
+
 
 if __name__ == "__main__":
-    speak("Activating Jarvis...")
-    speak("JARVIS activated successfully. How can I assist you today?")
-    while check:
-        try:
-            with sr.Microphone() as source:
-                print("Listening...")
-                audio = r.listen(source)
-            text1 = r.recognize_google(audio)
-            print("You said: " + text1)
-
-            if text1.lower() == "jarvis":
-                speak("Yes?")
-                with sr.Microphone() as source:
-                    print("Listening command...")
-                    audio = r.listen(source)
-                text2 = r.recognize_google(audio)
-                print("Command: " + text2)
-                command(text2)
-
-            elif text1.lower() == "deactivate":
-                speak("Deactivating Jarvis")
-                check = False
-
-        except Exception as e:
-            print("Error recognizing voice:", e)
-            speak("Sorry, I didn’t catch that.")
+    main()
